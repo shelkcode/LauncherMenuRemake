@@ -47,6 +47,22 @@ class SkinOpenGLWindow : public QOpenGLWindow, protected QOpenGLFunctions {
 
     static bool hasOpenGL();
 
+    // Подмена текстуры фона (для кастомного фона главного экрана)
+    void replaceBackgroundImage(const QImage& img)
+    {
+        if (!isValid())
+            return;
+        makeCurrent();
+        if (m_backgroundTexture) {
+            delete m_backgroundTexture;
+        }
+        m_backgroundTexture = new QOpenGLTexture(img);
+        m_backgroundTexture->setMinificationFilter(QOpenGLTexture::Nearest);
+        m_backgroundTexture->setMagnificationFilter(QOpenGLTexture::Nearest);
+        doneCurrent();
+        update();
+    }
+
    protected:
     void mousePressEvent(QMouseEvent* e) override;
     void mouseReleaseEvent(QMouseEvent* e) override;
@@ -62,7 +78,7 @@ class SkinOpenGLWindow : public QOpenGLWindow, protected QOpenGLFunctions {
     void generateBackgroundTexture(int width, int height, int tileSize);
     void renderBackground();
 
-   private:
+   protected:
     QOpenGLShaderProgram* m_modelProgram;
     QOpenGLShaderProgram* m_backgroundProgram;
     opengl::Scene* m_scene = nullptr;
