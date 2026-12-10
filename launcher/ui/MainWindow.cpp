@@ -44,6 +44,7 @@
 
 #include "MainWindow.h"
 #include "ui_MainWindow.h"
+#include "ui/HomeScreen.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -158,13 +159,9 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ui(new Ui::MainWi
 
     // instance toolbar stuff
     {
-        // Qt doesn't like vertical moving toolbars, so we have to force them...
-        // See https://github.com/PolyMC/PolyMC/issues/493
         connect(ui->instanceToolBar, &QToolBar::orientationChanged,
-                [this](Qt::Orientation) { ui->instanceToolBar->setOrientation(Qt::Vertical); });
+                this, [this] { ui->instanceToolBar->setOrientation(Qt::Vertical); });
 
-        // if you try to add a widget to a toolbar in a .ui file
-        // qt designer will delete it when you save the file >:(
         changeIconButton = new LabeledToolButton(this);
         changeIconButton->setObjectName(QStringLiteral("changeIconButton"));
         changeIconButton->setIcon(QIcon::fromTheme("news"));
@@ -180,7 +177,6 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ui(new Ui::MainWi
 
         ui->instanceToolBar->insertSeparator(ui->actionLaunchInstance);
 
-        // restore the instance toolbar settings
         const auto setting_name = QString("WideBarVisibility_%1").arg(ui->instanceToolBar->objectName());
         instanceToolbarSetting = APPLICATION->settings()->getOrRegisterSetting(setting_name);
 
@@ -227,13 +223,9 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ui(new Ui::MainWi
         ui->actionAddToPATH->setVisible(false);
 #endif
 
-        // disabled until we have an instance selected
         ui->instanceToolBar->setEnabled(false);
         setInstanceActionsEnabled(false);
 
-        // add a close button at the end of the main toolbar when running on gamescope / steam deck
-        // this is only needed on gamescope because it defaults to an X11/XWayland session and
-        // does not implement decorations
         if (qgetenv("XDG_CURRENT_DESKTOP") == "gamescope") {
             ui->mainToolBar->addAction(ui->actionCloseWindow);
         }
@@ -241,22 +233,19 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ui(new Ui::MainWi
         ui->actionViewJavaFolder->setEnabled(BuildConfig.JAVA_DOWNLOADER_ENABLED);
     }
 
-    {  // logs viewing
+    {
         connect(ui->actionViewLog, &QAction::triggered, this, [] { APPLICATION->showLogWindow(); });
     }
 
-    // add the toolbar toggles to the view menu
     ui->viewMenu->addAction(ui->instanceToolBar->toggleViewAction());
     ui->viewMenu->addAction(ui->newsToolBar->toggleViewAction());
 
     updateThemeMenu();
     updateMainToolBar();
-    // OSX magic.
     setUnifiedTitleAndToolBarOnMac(true);
 
     // Global shortcuts
     {
-        // you can't set QKeySequence::StandardKey shortcuts in qt designer >:(
         ui->actionAddInstance->setShortcut(QKeySequence::New);
         ui->actionSettings->setShortcut(QKeySequence::Preferences);
         ui->actionUndoTrashInstance->setShortcut(QKeySequence::Undo);
@@ -264,7 +253,6 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ui(new Ui::MainWi
         ui->actionCloseWindow->setShortcut(QKeySequence::Close);
         connect(ui->actionCloseWindow, &QAction::triggered, APPLICATION, &Application::closeCurrentWindow);
 
-        // FIXME: This is kinda weird. and bad. We need some kind of managed shutdown.
         auto q = new QShortcut(QKeySequence::Quit, this);
         connect(q, &QShortcut::activated, APPLICATION, &Application::quit);
     }
@@ -296,13 +284,11 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ui(new Ui::MainWi
         view = new InstanceView(ui->centralWidget);
 
         view->setSelectionMode(QAbstractItemView::SingleSelection);
-        // FIXME: leaks ListViewDelegate
         auto delegate = new ListViewDelegate(this);
         view->setItemDelegate(delegate);
         view->setFrameShape(QFrame::NoFrame);
-        // do not show ugly blue border on the mac
         view->setAttribute(Qt::WA_MacShowFocusRect, false);
-        connect(delegate, &ListViewDelegate::textChanged, this, [this](QString before, QString after) {
+        connect(delegate, &ListViewDelegate::textChanged, this, [this](const QString& before, const QString& after) {
             if (auto newRoot = askToUpdateInstanceDirName(m_selectedInstance, before, after, this); !newRoot.isEmpty()) {
                 auto oldID = m_selectedInstance->id();
                 auto newID = QFileInfo(newRoot).fileName();
@@ -334,10 +320,29 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ui(new Ui::MainWi
             [](const QString& groupName) -> bool { return APPLICATION->instances()->isGroupCollapsed(groupName); });
         connect(view, &InstanceView::groupStateChanged, APPLICATION->instances(), &InstanceList::on_GroupStateChanged);
         ui->horizontalLayout->addWidget(view);
+
+        // ==== Millida-style home screen ====
+        m_home = new HomeScreen(proxymodel, this);
+        view->setVisible(false);
+        ui->horizontalLayout->addWidget(m_home);
+        ui->menuBar->setVisible(false);
+        ui->mainToolBar->setVisible(false);
+        ui->newsToolBar->setVisible(false);
+        ui->instanceToolBar->setVisible(false);
+        statusBar()->setVisible(false);
+        connect(m_home, &HomeScreen::playRequested, this, &MainWindow::on_actionLaunchInstance_triggered);
+        connect(m_home, &HomeScreen::killRequested, this, &MainWindow::on_actionKillInstance_triggered);
+        connect(m_home, &HomeScreen::addInstanceRequested, this, &MainWindow::on_actionAddInstance_triggered);
+        connect(m_home, &HomeScreen::settingsRequested, this, &MainWindow::on_actionSettings_triggered);
+        connect(m_home, &HomeScreen::accountsRequested, this, &MainWindow::on_actionManageAccounts_triggered);
+        connect(m_home, &HomeScreen::editInstanceRequested, this, &MainWindow::on_actionEditInstance_triggered);
+        connect(m_home, &HomeScreen::currentInstanceChanged, this, [this](const QModelIndex& idx) {
+            if (view->selectionModel())
+                view->selectionModel()->setCurrentIndex(idx, QItemSelectionModel::ClearAndSelect);
+        });
     }
     // The cat background
     {
-        // set the cat action priority here so you can still see the action in qt designer
         ui->actionCAT->setPriority(QAction::LowPriority);
         bool cat_enable = APPLICATION->settings()->get("TheCat").toBool();
         ui->actionCAT->setChecked(cat_enable);
@@ -361,22 +366,11 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ui(new Ui::MainWi
         connect(ui->actionLockToolbars, &QAction::toggled, this, &MainWindow::lockToolbars);
         lockToolbars(toolbarsLocked);
     }
-    // start instance when double-clicked
     connect(view, &InstanceView::activated, this, &MainWindow::instanceActivated);
-
-    // track the selection -- update the instance toolbar
     connect(view->selectionModel(), &QItemSelectionModel::currentChanged, this, &MainWindow::instanceChanged);
-
-    // track icon changes and update the toolbar!
     connect(APPLICATION->icons(), &IconList::iconUpdated, this, &MainWindow::iconUpdated);
-
-    // model reset -> selection is invalid. All the instance pointers are wrong.
     connect(APPLICATION->instances(), &InstanceList::dataIsInvalid, this, &MainWindow::selectionBad);
-
-    // handle newly added instances
     connect(APPLICATION->instances(), &InstanceList::instanceSelectRequest, this, &MainWindow::instanceSelectRequest);
-
-    // When the global settings page closes, we want to know about it and update our state
     connect(APPLICATION, &Application::globalSettingsApplied, this, &MainWindow::globalSettingsClosed);
 
     m_statusLeft = new QLabel(tr("No instance selected"), this);
@@ -384,32 +378,21 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ui(new Ui::MainWi
     statusBar()->addPermanentWidget(m_statusLeft, 1);
     statusBar()->addPermanentWidget(m_statusCenter, 0);
 
-    // Add "manage accounts" button, right align
     QWidget* spacer = new QWidget();
     spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     ui->mainToolBar->insertWidget(ui->actionAccountsButton, spacer);
 
-    // Use undocumented property... https://stackoverflow.com/questions/7121718/create-a-scrollbar-in-a-submenu-qt
     ui->accountsMenu->setStyleSheet("QMenu { menu-scrollable: 1; }");
 
     repopulateAccountsMenu();
 
-    // Update the menu when the active account changes.
-    // Shouldn't have to use lambdas here like this, but if I don't, the compiler throws a fit.
-    // Template hell sucks...
     connect(APPLICATION->accounts(), &AccountList::defaultAccountChanged, [this] { defaultAccountChanged(); });
     connect(APPLICATION->accounts(), &AccountList::listActivityChanged, [this] { defaultAccountChanged(); });
     connect(APPLICATION->accounts(), &AccountList::listChanged, [this] { defaultAccountChanged(); });
 
-    // Show initial account
     defaultAccountChanged();
 
-    // TODO: refresh accounts here?
-    // auto accounts = APPLICATION->accounts();
-
-    // load the news
     {
-        //m_newsChecker->reloadNews();
         updateNewsLabel();
     }
 
@@ -419,7 +402,6 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ui(new Ui::MainWi
 
         connect(ui->actionCheckUpdate, &QAction::triggered, this, &MainWindow::checkForUpdates);
 
-        // set up the updater object.
         auto updater = APPLICATION->updater();
 
         if (updater) {
@@ -431,21 +413,15 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ui(new Ui::MainWi
 
     setSelectedInstanceById(APPLICATION->settings()->get("SelectedInstance").toString());
 
-    // removing this looks stupid
     view->setFocus();
 
     retranslateUi();
 }
 
-// macOS always has a native menu bar, so these fixes are not applicable
-// Other systems may or may not have a native menu bar (most do not - it seems like only Ubuntu Unity does)
 #ifndef Q_OS_MAC
 void MainWindow::keyReleaseEvent(QKeyEvent* event)
 {
-    if (event->key() == Qt::Key_Alt && !APPLICATION->settings()->get("MenuBarInsteadOfToolBar").toBool())
-        ui->menuBar->setVisible(!ui->menuBar->isVisible());
-    else
-        QMainWindow::keyReleaseEvent(event);
+    QMainWindow::keyReleaseEvent(event);
 }
 #endif
 
@@ -468,7 +444,6 @@ void MainWindow::retranslateUi()
     changeIconButton->setToolTip(ui->actionChangeInstIcon->toolTip());
     renameButton->setToolTip(ui->actionRenameInstance->toolTip());
 
-    // replace the %1 with the launcher display name in some actions
     if (helpMenuButton->toolTip().contains("%1"))
         helpMenuButton->setToolTip(helpMenuButton->toolTip().arg(BuildConfig.LAUNCHER_DISPLAYNAME));
 
@@ -494,7 +469,7 @@ QMenu* MainWindow::createPopupMenu()
 }
 void MainWindow::setStatusBarVisibility(bool state)
 {
-    statusBar()->setVisible(state);
+    statusBar()->setVisible(false);
     APPLICATION->settings()->set("StatusBarVisible", state);
 }
 void MainWindow::lockToolbars(bool state)
@@ -502,6 +477,9 @@ void MainWindow::lockToolbars(bool state)
     ui->mainToolBar->setMovable(!state);
     ui->instanceToolBar->setMovable(!state);
     ui->newsToolBar->setMovable(!state);
+    ui->mainToolBar->setVisible(false);
+    ui->instanceToolBar->setVisible(false);
+    ui->newsToolBar->setVisible(false);
     APPLICATION->settings()->set("ToolbarsLocked", state);
 }
 
@@ -537,10 +515,8 @@ void MainWindow::showInstanceContextMenu(const QPoint& pos)
 
     bool onInstance = view->indexAt(pos).isValid();
     if (onInstance) {
-        // reuse the file menu actions
         actions = ui->fileMenu->actions();
 
-        // remove the add instance action, launcher settings action and close action
         actions.removeFirst();
         actions.removeLast();
         actions.removeLast();
@@ -548,7 +524,6 @@ void MainWindow::showInstanceContextMenu(const QPoint& pos)
         actions.prepend(ui->actionChangeInstIcon);
         actions.prepend(ui->actionRenameInstance);
 
-        // add header
         actions.prepend(actionSep);
         QAction* actionVoid = new QAction(m_selectedInstance->name(), this);
         actionVoid->setEnabled(false);
@@ -584,18 +559,16 @@ void MainWindow::showInstanceContextMenu(const QPoint& pos)
     }
     QMenu myMenu;
     myMenu.addActions(actions);
-    /*
-    if (onInstance)
-        myMenu.setEnabled(m_selectedInstance->canLaunch());
-    */
     myMenu.exec(view->mapToGlobal(pos));
 }
 
 void MainWindow::updateMainToolBar()
 {
-    ui->menuBar->setVisible(APPLICATION->settings()->get("MenuBarInsteadOfToolBar").toBool());
-    ui->mainToolBar->setVisible(ui->menuBar->isNativeMenuBar() || !APPLICATION->settings()->get("MenuBarInsteadOfToolBar").toBool());
-    ui->actionCAT->setVisible(APPLICATION->settings()->get("CatButtonVisible").toBool());
+    ui->menuBar->setVisible(false);
+    ui->mainToolBar->setVisible(false);
+    ui->newsToolBar->setVisible(false);
+    ui->instanceToolBar->setVisible(false);
+    ui->actionCAT->setVisible(false);
 }
 
 void MainWindow::updateLaunchButton()
@@ -633,7 +606,7 @@ void MainWindow::updateThemeMenu()
         }
         themeAction->setActionGroup(themesGroup);
 
-        connect(themeAction, &QAction::triggered, [theme]() {
+        connect(themeAction, &QAction::triggered, this, [theme] {
             APPLICATION->themeManager()->setApplicationTheme(theme->id());
             APPLICATION->settings()->set("ApplicationTheme", theme->id());
         });
@@ -646,7 +619,6 @@ void MainWindow::repopulateAccountsMenu()
 {
     ui->accountsMenu->clear();
 
-    // NOTE: this is done so the accounts button text is not set to the accounts menu title
     QMenu* accountsButtonMenu = ui->actionAccountsButton->menu();
     if (accountsButtonMenu) {
         accountsButtonMenu->clear();
@@ -657,13 +629,12 @@ void MainWindow::repopulateAccountsMenu()
 
     auto accounts = APPLICATION->accounts();
     MinecraftAccountPtr defaultAccount = accounts->defaultAccount();
-    
+
     bool canChangeSkin = defaultAccount && (defaultAccount->accountType() == AccountType::MSA) && !defaultAccount->isActive();
     ui->actionManageSkins->setEnabled(canChangeSkin);
 
     QString active_profileId = "";
     if (defaultAccount) {
-        // this can be called before accountMenuButton exists
         if (ui->actionAccountsButton) {
             auto profileLabel = profileInUseFilter(defaultAccount->displayName(), defaultAccount->isInUse());
             ui->actionAccountsButton->setText(profileLabel);
@@ -676,7 +647,6 @@ void MainWindow::repopulateAccountsMenu()
         ui->actionNoAccountsAdded->setEnabled(false);
         ui->accountsMenu->addAction(ui->actionNoAccountsAdded);
     } else {
-        // TODO: Nicer way to iterate?
         for (int i = 0; i < accounts->count(); i++) {
             MinecraftAccountPtr account = accounts->at(i);
             auto profileLabel = profileInUseFilter(account->displayName(), account->isInUse());
@@ -720,6 +690,9 @@ void MainWindow::repopulateAccountsMenu()
     ui->accountsMenu->addAction(ui->actionManageAccounts);
 
     accountsButtonMenu->addActions(ui->accountsMenu->actions());
+
+    if (m_home)
+        m_home->refreshAccount();
 }
 
 void MainWindow::updatesAllowedChanged(bool allowed)
@@ -730,14 +703,10 @@ void MainWindow::updatesAllowedChanged(bool allowed)
     ui->actionCheckUpdate->setEnabled(allowed);
 }
 
-/*
- * Assumes the sender is a QAction
- */
 void MainWindow::changeActiveAccount()
 {
     QAction* sAction = (QAction*)sender();
 
-    // Profile's associated Mojang username
     if (sAction->data().typeId() != QMetaType::Int)
         return;
 
@@ -758,7 +727,6 @@ void MainWindow::defaultAccountChanged()
 
     MinecraftAccountPtr account = APPLICATION->accounts()->defaultAccount();
 
-    // FIXME: this needs adjustment for MSA
     if (account && account->profileName() != "") {
         auto profileLabel = profileInUseFilter(account->displayName(), account->isInUse());
         ui->actionAccountsButton->setText(profileLabel);
@@ -771,7 +739,6 @@ void MainWindow::defaultAccountChanged()
         return;
     }
 
-    // Set the icon to the "no account" icon.
     ui->actionAccountsButton->setIcon(QIcon::fromTheme("noaccount"));
     ui->actionAccountsButton->setText(tr("Accounts"));
 }
@@ -783,12 +750,6 @@ bool MainWindow::eventFilter(QObject* obj, QEvent* ev)
             secretEventFilter->input(ev);
             QKeyEvent* keyEvent = static_cast<QKeyEvent*>(ev);
             switch (keyEvent->key()) {
-                    /*
-                case Qt::Key_Enter:
-                case Qt::Key_Return:
-                    activateInstance(m_selectedInstance);
-                    return true;
-                    */
                 case Qt::Key_Delete:
                     on_actionDeleteInstance_triggered();
                     return true;
@@ -859,8 +820,8 @@ void MainWindow::setCatBackground(bool enabled)
 void MainWindow::runModalTask(Task* task)
 {
     connect(task, &Task::failed,
-            [this](QString reason) { CustomMessageBox::selectable(this, tr("Error"), reason, QMessageBox::Critical)->show(); });
-    connect(task, &Task::succeeded, [this, task]() {
+            this, [this](const QString& reason) { CustomMessageBox::selectable(this, tr("Error"), reason, QMessageBox::Critical)->show(); });
+    connect(task, &Task::succeeded, this, [this, task] {
         QStringList warnings = task->warnings();
         if (warnings.count()) {
             CustomMessageBox::selectable(this, tr("Warnings"), warnings.join('\n'), QMessageBox::Warning)->show();
@@ -937,34 +898,27 @@ void MainWindow::on_actionAddInstance_triggered()
 
 void MainWindow::processURLs(QList<QUrl> urls)
 {
-    // NOTE: This loop only processes one dropped file!
     for (auto& url : urls) {
         if (url.isEmpty() || url.toString().trimmed().isEmpty())
             continue;
 
         qDebug() << "Processing" << url;
 
-        // The isLocalFile() check below doesn't work as intended without an explicit scheme.
         if (url.scheme().isEmpty())
             url.setScheme("file");
 
         ModPlatform::IndexedVersion version;
         QMap<QString, QString> extra_info;
         QUrl local_url;
-        if (!url.isLocalFile()) {  // download the remote resource and identify
+        if (!url.isLocalFile()) {
 
             const bool isExternalURLImport = (url.host().toLower() == "import") || (url.path().startsWith("/import", Qt::CaseInsensitive));
 
             QUrl dl_url;
             if (url.scheme() == "curseforge" || (url.scheme() == BuildConfig.LAUNCHER_APP_BINARY_NAME && url.host() == "install")) {
-                // need to find the download link for the modpack / resource
-                // format of url curseforge://install?addonId=IDHERE&fileId=IDHERE
-                // format of url binaryname://install?platform=curseforge&addonId=IDHERE&fileId=IDHERE
                 QUrlQuery query(url);
 
-                // check if this is a binaryname:// url
                 if (url.scheme() == BuildConfig.LAUNCHER_APP_BINARY_NAME) {
-                    // check this is an curseforge platform request
                     if (query.queryItemValue("platform").toLower() != "curseforge") {
                         qDebug() << "Invalid mod distribution platform:" << query.queryItemValue("platform");
                         continue;
@@ -986,17 +940,14 @@ void MainWindow::processURLs(QList<QUrl> urls)
                 auto [job, array] = api.getFile(addonId, fileId);
 
                 connect(job.get(), &Task::failed, this,
-                        [this](QString reason) { CustomMessageBox::selectable(this, tr("Error"), reason, QMessageBox::Critical)->show(); });
+                        [this](const QString& reason) { CustomMessageBox::selectable(this, tr("Error"), reason, QMessageBox::Critical)->show(); });
                 connect(job.get(), &Task::succeeded, this, [this, array, addonId, fileId, &dl_url, &version] {
                     qDebug() << "Returned CFURL Json:\n" << array->toStdString().c_str();
                     auto doc = Json::requireDocument(*array);
                     auto data = doc.object()["data"].toObject();
-                    // No way to find out if it's a mod or a modpack before here
-                    // And also we need to check if it ends with .zip, instead of any better way
                     version = FlameMod::loadIndexedPackVersion(data);
                     auto fileName = version.fileName;
 
-                    // Have to use ensureString then use QUrl to get proper url encoding
                     dl_url = QUrl(version.downloadUrl);
                     if (!dl_url.isValid()) {
                         CustomMessageBox::selectable(
@@ -1010,7 +961,7 @@ void MainWindow::processURLs(QList<QUrl> urls)
                     QFileInfo dl_file(dl_url.fileName());
                 });
 
-                {  // drop stack
+                {
                     ProgressDialog dlUrlDialod(this);
                     dlUrlDialod.setSkipButton(true, tr("Abort"));
                     dlUrlDialod.execWithTask(job.get());
@@ -1025,9 +976,6 @@ void MainWindow::processURLs(QList<QUrl> urls)
                 emit APPLICATION->oauthReplyRecieved(receivedData);
                 continue;
             } else if ((url.scheme() == "prismlauncher" || url.scheme() == BuildConfig.LAUNCHER_APP_BINARY_NAME) && isExternalURLImport) {
-                // PrismLauncher URL protocol modpack import
-                // works for any prism fork
-                // preferred import format: prismlauncher://import?url=ENCODED
                 const auto host = url.host().toLower();
                 const auto path = url.path();
 
@@ -1041,7 +989,6 @@ void MainWindow::processURLs(QList<QUrl> urls)
                     }
                 }
 
-                // alternative import format: prismlauncher://import/ENCODED
                 if (encodedTarget.isEmpty()) {
                     QString p = path;
 
@@ -1067,7 +1014,6 @@ void MainWindow::processURLs(QList<QUrl> urls)
 
                 QUrl target = QUrl::fromUserInput(decodedStr);
 
-                // Validate: only allow http(s)
                 if (!target.isValid() || (target.scheme() != "https" && target.scheme() != "http")) {
                     CustomMessageBox::selectable(this, tr("Error"), tr("Invalid import link: URL must be http(s)."), QMessageBox::Critical)
                         ->show();
@@ -1088,7 +1034,7 @@ void MainWindow::processURLs(QList<QUrl> urls)
             }
 
             if (!dl_url.isValid()) {
-                continue;  // no valid url to download this resource
+                continue;
             }
 
             const QString path = dl_url.host() + '/' + dl_url.path();
@@ -1100,17 +1046,17 @@ void MainWindow::processURLs(QList<QUrl> urls)
 
             bool dl_success = false;
             connect(dl_job.get(), &Task::failed, this,
-                    [this](QString reason) { CustomMessageBox::selectable(this, tr("Error"), reason, QMessageBox::Critical)->show(); });
+                    [this](const QString& reason) { CustomMessageBox::selectable(this, tr("Error"), reason, QMessageBox::Critical)->show(); });
             connect(dl_job.get(), &Task::succeeded, this, [&dl_success] { dl_success = true; });
 
-            {  // drop stack
+            {
                 ProgressDialog dlUrlDialod(this);
                 dlUrlDialod.setSkipButton(true, tr("Abort"));
                 dlUrlDialod.execWithTask(dl_job.get());
             }
 
             if (!dl_success) {
-                continue;  // no local file to identify
+                continue;
             }
             local_url = QUrl::fromLocalFile(archivePath);
 
@@ -1128,7 +1074,7 @@ void MainWindow::processURLs(QList<QUrl> urls)
 
         auto type = ResourceUtils::identify(localFileInfo);
 
-        if (ModPlatform::ResourceTypeUtils::VALID_RESOURCES.count(type) == 0) {  // probably instance/modpack
+        if (ModPlatform::ResourceTypeUtils::VALID_RESOURCES.count(type) == 0) {
             addInstance(localFileName, extra_info);
             continue;
         }
@@ -1233,6 +1179,8 @@ void MainWindow::setSelectedInstanceById(const QString& id)
     if (index.isValid()) {
         QModelIndex selectionIndex = proxymodel->mapFromSource(index);
         view->selectionModel()->setCurrentIndex(selectionIndex, QItemSelectionModel::ClearAndSelect);
+        if (m_home)
+            m_home->selectIndex(selectionIndex);
         updateStatusCenter();
     }
 }
@@ -1368,7 +1316,6 @@ void MainWindow::on_actionSettings_triggered()
 
 void MainWindow::globalSettingsClosed()
 {
-    // FIXME: quick HACK to make this work. improve, optimize.
     APPLICATION->instances()->loadList();
     proxymodel->invalidate();
     proxymodel->sort(0);
@@ -1376,8 +1323,6 @@ void MainWindow::globalSettingsClosed()
     updateLaunchButton();
     updateThemeMenu();
     updateStatusCenter();
-    // This needs to be done to prevent UI elements disappearing in the event the config is changed
-    // but Prism Launcher exits abnormally, causing the window state to never be saved:
     APPLICATION->settings()->set("MainWindowState", QString::fromUtf8(saveState().toBase64()));
     update();
 }
@@ -1419,7 +1364,6 @@ void MainWindow::on_actionReportBug_triggered()
 
 void MainWindow::on_actionClearMetadata_triggered()
 {
-    // This if contains side effects!
     if (!APPLICATION->metacache()->evictAll()) {
         CustomMessageBox::selectable(this, tr("Error"),
                                      tr("Metadata cache clear Failed!\nTo clear the metadata cache manually, press Folders -> View "
@@ -1582,7 +1526,6 @@ void MainWindow::on_actionViewSelectedInstFolder_triggered()
 
 void MainWindow::closeEvent(QCloseEvent* event)
 {
-    // Save the window state and geometry.
     APPLICATION->settings()->set("MainWindowState", QString::fromUtf8(saveState().toBase64()));
     APPLICATION->settings()->set("MainWindowGeometry", QString::fromUtf8(saveGeometry().toBase64()));
     instanceToolbarSetting->set(QString::fromUtf8(ui->instanceToolBar->getVisibilityState().toBase64()));
@@ -1687,6 +1630,9 @@ void MainWindow::instanceChanged(const QModelIndex& current, [[maybe_unused]] co
 
         connect(m_selectedInstance, &BaseInstance::runningStatusChanged, this, &MainWindow::refreshCurrentInstance);
         connect(m_selectedInstance, &BaseInstance::profilerChanged, this, &MainWindow::refreshCurrentInstance);
+
+        if (m_home)
+            m_home->syncFromMainWindow(m_selectedInstance);
     } else {
         APPLICATION->settings()->set("SelectedInstance", QString());
         selectionBad();
@@ -1710,7 +1656,6 @@ void MainWindow::instanceDataChanged(const QModelIndex& topLeft, const QModelInd
 
 void MainWindow::selectionBad()
 {
-    // start by reseting everything...
     m_selectedInstance = nullptr;
     m_statusLeft->setText(tr("No instance selected"));
 
@@ -1721,8 +1666,10 @@ void MainWindow::selectionBad()
     renameButton->setText(tr("Rename Instance"));
     updateInstanceToolIcon("grass");
 
-    // ...and then see if we can enable the previously selected instance
     setSelectedInstanceById(APPLICATION->settings()->get("SelectedInstance").toString());
+
+    if (m_home)
+        m_home->syncFromMainWindow(nullptr);
 }
 
 void MainWindow::checkInstancePathForProblems()
@@ -1769,8 +1716,7 @@ void MainWindow::updateStatusCenter()
                 .arg(Time::prettifyDuration(timePlayed, APPLICATION->settings()->get("ShowGameTimeWithoutDays").toBool())));
     }
 }
-// "Instance actions" are actions that require an instance to be selected (i.e. "new instance" is not here)
-// Actions that also require other conditions (e.g. a running instance) won't be changed.
+
 void MainWindow::setInstanceActionsEnabled(bool enabled)
 {
     ui->actionEditInstance->setEnabled(enabled);
